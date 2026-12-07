@@ -1,6 +1,8 @@
+
 import telebot
 import os
 from dotenv import load_dotenv
+from knowledge_base import knowledge_base, find_answer
 
 # Загрузка токена из файла .env
 load_dotenv()
@@ -13,6 +15,7 @@ if not TOKEN:
 # Создание бота
 bot = telebot.TeleBot(TOKEN)
 
+
 # Обработка команды /start
 @bot.message_handler(commands=['start'])
 def start(message):
@@ -23,13 +26,46 @@ def start(message):
         "Напиши мне свой вопрос!"
     )
 
+
 # Обработка текстовых сообщений
 @bot.message_handler(content_types=['text'])
 def handle_text(message):
-    bot.send_message(
-        message.chat.id,
-        "Твоё сообщение получено: " + message.text
-    )
+
+    # Поиск номера вопроса
+    number = find_answer(message.text)
+
+    # Если ответ не найден
+    if number is None:
+        bot.send_message(
+            message.chat.id,
+            "К сожалению, я не знаю ответа на этот вопрос."
+        )
+
+    # Если ответ найден
+    else:
+        answer = knowledge_base[number][1]
+        bot.send_message(message.chat.id, answer)
+
+        # Отправка карты учебных корпусов
+        if number == 2:
+            map_path = os.path.join(
+                os.path.dirname(__file__), "images", "campus_map.jpg"
+            )
+
+            try:
+                with open(map_path, "rb") as photo:
+                    bot.send_photo(
+                        message.chat.id,
+                        photo,
+                        caption="Карта учебных корпусов МГТУ"
+                    )
+
+            except FileNotFoundError:
+                bot.send_message(
+                    message.chat.id,
+                    "К сожалению, карта корпусов сейчас недоступна."
+                )
+
 
 # Запуск бота
 print("Бот запущен")
