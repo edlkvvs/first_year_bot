@@ -3,12 +3,13 @@ import telebot
 import os
 from dotenv import load_dotenv
 from knowledge_base import knowledge_base, find_answer
+from gigachat_api import ask_gigachat
 
-# Загрузка токена из файла .env
+# Загрузка токена Telegram
 load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
-# Проверка наличия токена
+# Проверка токена
 if not TOKEN:
     raise ValueError("Токен бота не найден")
 
@@ -31,8 +32,19 @@ def start(message):
 @bot.message_handler(content_types=['text'])
 def handle_text(message):
 
-    # Поиск номера вопроса
-    number = find_answer(message.text)
+    # Поиск ответа с помощью GigaChat
+    try:
+        number = ask_gigachat(message.text)
+
+    # Запасное поведение при ошибке нейросети
+    except Exception:
+        number = find_answer(message.text)
+
+        bot.send_message(
+            message.chat.id,
+            "Нейросеть временно недоступна. "
+            "Использую обычный поиск по базе знаний."
+        )
 
     # Если ответ не найден
     if number is None:
@@ -49,7 +61,9 @@ def handle_text(message):
         # Отправка карты учебных корпусов
         if number == 2:
             map_path = os.path.join(
-                os.path.dirname(__file__), "images", "campus_map.jpg"
+                os.path.dirname(__file__),
+                "images",
+                "campus_map.jpg"
             )
 
             try:
@@ -63,10 +77,12 @@ def handle_text(message):
             except FileNotFoundError:
                 bot.send_message(
                     message.chat.id,
-                    "К сожалению, карта корпусов сейчас недоступна."
+                    "К сожалению, карта корпусов "
+                    "сейчас недоступна."
                 )
 
 
 # Запуск бота
 print("Бот запущен")
 bot.infinity_polling()
+
