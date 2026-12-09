@@ -43,3 +43,139 @@ def log_event(case_id, activity, category=None, result=None):
 
         except OSError:
             print("Ошибка записи в журнал событий")
+
+
+# Получение статистики из журнала событий
+def get_statistics():
+
+    statistics = {
+        "total": 0,
+
+        "categories": {
+            "Обычный вопрос": 0,
+            "Заявка": 0,
+            "Жалоба": 0,
+            "Непонятный вопрос или вопрос вне темы": 0,
+            "Не определена": 0
+        },
+
+        "results": {
+            "answered": 0,
+            "escalated": 0,
+            "refused": 0,
+            "error": 0
+        },
+
+        "gigachat_errors": 0,
+        "fallback_count": 0,
+        "damaged_records": 0
+    }
+
+    # Множество уже учтённых обращений
+    completed_cases = set()
+
+    try:
+
+        # Защита от одновременной записи в журнал
+        with log_lock:
+
+            with open(LOG_FILE, "r", encoding="utf-8") as file:
+
+                for line in file:
+
+                    # Пропуск пустых строк
+                    if not line.strip():
+                        continue
+
+                    # Преобразование строки JSON в словарь
+                    try:
+                        event = json.loads(line)
+
+                    except json.JSONDecodeError:
+                        statistics["damaged_records"] += 1
+                        continue
+
+                    # Проверка структуры записи
+                    if not isinstance(event, dict):
+                        statistics["damaged_records"] += 1
+                        continue
+
+                    required_fields = [
+                        "case_id",
+                        "activity",
+                        "timestamp",
+                        "category",
+                        "result"
+                    ]
+
+                    if not all(
+                        field in event for field in required_fields
+                    ):
+                        statistics["damaged_records"] += 1
+                        continue
+
+                    case_id = event["case_id"]
+                    activity = event["activity"]
+                    category = event["category"]
+                    result = event["result"]
+
+                    # Проверка типов основных полей
+                    if (
+                        not isinstance(case_id, str)
+                        or not case_id.strip()
+                        or not isinstance(activity, str)
+                        or not isinstance(event["timestamp"], str)
+                    ):
+                        statistics["damaged_records"] += 1
+                        continue
+
+                    # Подсчёт завершённых обращений
+                    if activity == "case_completed":
+
+                        # Проверка результата
+                        if (
+                            not isinstance(result, str)
+                            or result not in statistics["results"]
+                        ):
+                            statistics["damaged_records"] += 1
+                            continue
+
+                        # Проверка категории
+                        if category is None:
+                            category = "Не определена"
+
+                        if (
+                            not isinstance(category, str)
+                            or category not in statistics["categories"]
+                        ):
+                            statistics["damaged_records"] += 1
+                            continue
+
+                        # Не учитываем обращение повторно
+                        if case_id in completed_cases:
+                            continue
+
+                        completed_cases.add(case_id)
+
+                        statistics["total"] += 1
+                        statistics["categories"][category] += 1
+                        statistics["results"][result] += 1
+
+                    # Подсчёт сбоев нейросети
+                    elif activity == "gigachat_error":
+                        statistics["gigachat_errors"] += 1
+
+                    # Подсчёт запусков запасного алгоритма
+                    elif activity == "fallback_started":
+                        statistics["fallback_count"] += 1
+
+    # Если файл журнала ещё не создан
+    except FileNotFoundError:
+        pass
+
+    # Если журнал невозможно прочитать
+    except (OSError, UnicodeError):
+        return None
+
+    return statistics
+

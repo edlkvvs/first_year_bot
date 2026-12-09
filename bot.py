@@ -4,7 +4,7 @@ import os
 from dotenv import load_dotenv
 from knowledge_base import knowledge_base, find_answer
 from gigachat_api import ask_gigachat
-from event_log import create_case_id, log_event
+from event_log import create_case_id, log_event, get_statistics
 
 # Загрузка токена Telegram
 load_dotenv()
@@ -36,6 +36,86 @@ def start(message):
         "Напиши мне свой вопрос!\n"
         "Пожалуйста, не отправляй личные данные."
     )
+
+
+# Обработка команды /report
+@bot.message_handler(commands=['report'])
+def report(message):
+
+    # Получение статистики
+    statistics = get_statistics()
+
+    # Проверка возможности чтения журнала
+    if statistics is None:
+
+        bot.send_message(
+            message.chat.id,
+            "Не удалось прочитать журнал событий. "
+            "Попробуй позже."
+        )
+
+        return
+
+    # Получение словарей категорий и результатов
+    cat = statistics["categories"]
+    res = statistics["results"]
+
+    # Формирование текста отчёта
+    text = "📊 Отчёт о работе бота\n\n"
+
+    text += (
+        f"Всего обработано обращений: "
+        f"{statistics['total']}\n\n"
+    )
+
+    text += "Категории обращений:\n"
+
+    text += f"Обычные вопросы: {cat['Обычный вопрос']}\n"
+    text += f"Заявки: {cat['Заявка']}\n"
+    text += f"Жалобы: {cat['Жалоба']}\n"
+
+    text += (
+        f"Непонятные вопросы или вне темы: "
+        f"{cat['Непонятный вопрос или вопрос вне темы']}\n"
+    )
+
+    if cat["Не определена"] > 0:
+        text += (
+            f"Категория не определена: "
+            f"{cat['Не определена']}\n"
+        )
+
+    text += "\nРезультаты обработки:\n"
+
+    text += f"Ответы из базы знаний: {res['answered']}\n"
+    text += f"Направления к сотруднику: {res['escalated']}\n"
+    text += f"Отказы: {res['refused']}\n"
+    text += f"Ошибки обработки: {res['error']}\n"
+
+    text += "\nРабота нейросети:\n"
+
+    text += (
+        f"Сбои GigaChat: "
+        f"{statistics['gigachat_errors']}\n"
+    )
+
+    text += (
+        f"Запуски запасного алгоритма: "
+        f"{statistics['fallback_count']}\n"
+    )
+
+    text += (
+        f"\nПропущено повреждённых записей: "
+        f"{statistics['damaged_records']}"
+    )
+
+    # Если завершённых обращений пока нет
+    if statistics["total"] == 0:
+        text += "\n\nЗавершённых обращений пока нет."
+
+    # Отправка отчёта
+    bot.send_message(message.chat.id, text)
+
 
 
 # Сообщение о необходимости обращения к сотруднику
