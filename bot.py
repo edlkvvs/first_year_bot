@@ -4,6 +4,7 @@ import os
 from dotenv import load_dotenv
 from knowledge_base import knowledge_base, find_answer
 from gigachat_api import ask_gigachat
+from event_log import create_case_id, log_event
 
 # Загрузка токена Telegram
 load_dotenv()
@@ -128,7 +129,6 @@ def fallback(question):
 
 # Отправка карты учебных корпусов
 def send_map(chat_id):
-
     map_path = os.path.join(
         os.path.dirname(__file__),
         "images",
@@ -142,14 +142,15 @@ def send_map(chat_id):
                 photo,
                 caption="Карта учебных корпусов МГТУ"
             )
+        return True
 
     except FileNotFoundError:
         bot.send_message(
             chat_id,
             "К сожалению, карта корпусов сейчас недоступна."
         )
-
-
+        return False
+    
 # Обработка текстовых сообщений
 @bot.message_handler(content_types=['text'])
 def handle_text(message):
@@ -157,54 +158,196 @@ def handle_text(message):
     chat_id = message.chat.id
     question = message.text
 
-    # Проверка пустого сообщения
-    if not question.strip():
-        bot.send_message(chat_id, "Пожалуйста, напиши свой вопрос.")
-        return
+    # Создание уникального номера обращения
+    case_id = create_case_id()
 
-    # Классификация и поиск ответа с помощью GigaChat
+    category_name = None
+    final_result = "error"
+
+    # Получение сообщения
+    log_event(case_id, "message_received")
+
     try:
-        category, number, escalation = ask_gigachat(question)
-        
-    # Запасное поведение при ошибке нейросети
+
+        # Проверка пустого сообщения
+        if not question.strip():
+
+            category_name = categories[4]
+
+            log_event(
+                case_id,
+                "classification_completed",
+                category_name,
+                "success"
+            )
+
+            bot.send_message(
+                chat_id,
+                "Пожалуйста, напиши свой вопрос."
+            )
+
+            final_result = "refused"
+
+            log_event(
+                case_id,
+                "answer_refused",
+                category_name,
+                final_result
+            )
+
+            return
+
+        # Начало обработки нейросетью
+        log_event(case_id, "gigachat_started")
+
+        try:
+            category, number, escalation = ask_gigachat(question)
+
+        # Запасное поведение при ошибке нейросети
+        except Exception:
+
+            log_event(
+                case_id,
+                "gigachat_error",
+                result="error"
+            )
+
+            log_event(case_id, "fallback_started")
+
+            category, number, escalation = fallback(question)
+
+            log_event(
+                case_id,
+                "fallback_completed",
+                categories[category],
+                "success"
+            )
+
+            bot.send_message(
+                chat_id,
+                "Нейросеть временно недоступна. "
+                "Использую обычный поиск по базе знаний."
+            )
+
+        # Получение названия категории
+        category_name = categories[category]
+
+        # Завершение классификации
+        log_event(
+            case_id,
+            "classification_completed",
+            category_name,
+            "success"
+        )
+
+        # Вывод результатов в консоль
+        print("Категория:", category_name)
+        print("Номер записи:", number)
+        print("Требуется сотрудник:", escalation)
+
+        # Если требуется участие сотрудника
+        if escalation == 1:
+
+            send_to_employee(chat_id, category)
+
+            final_result = "escalated"
+
+            log_event(
+                case_id,
+                "escalation_required",
+                category_name,
+                final_result
+            )
+
+        # Если найден ответ в базе знаний
+        elif category == 1 and number in knowledge_base:
+
+            answer = knowledge_base[number][1]
+            bot.send_message(chat_id, answer)
+
+            final_result = "answered"
+
+            log_event(
+                case_id,
+                "answer_sent",
+                category_name,
+                final_result
+            )
+
+            # Отправка карты учебных корпусов
+            if number == 2:
+
+                if send_map(chat_id):
+
+                    log_event(
+                        case_id,
+                        "map_sent",
+                        category_name,
+                        "success"
+                    )
+
+                else:
+
+                    log_event(
+                        case_id,
+                        "map_unavailable",
+                        category_name,
+                        "error"
+                    )
+
+        # Если ответ отсутствует
+        else:
+
+            bot.send_message(
+                chat_id,
+                "К сожалению, я не знаю ответа на этот вопрос "
+                "или он не относится к моей теме.\n"
+                "Попробуй задать вопрос об учебе "
+                "или университетской жизни."
+            )
+
+            final_result = "refused"
+
+            log_event(
+                case_id,
+                "answer_refused",
+                category_name,
+                final_result
+            )
+
+    # Ошибка обработки обращения
     except Exception:
-        category, number, escalation = fallback(question)
 
-        bot.send_message(
-            chat_id,
-            "Нейросеть временно недоступна. "
-            "Использую обычный поиск по базе знаний."
+        final_result = "error"
+
+        log_event(
+            case_id,
+            "processing_error",
+            category_name,
+            "error"
         )
 
-    # Вывод категории в консоль для проверки
-    print("Категория:", categories[category])
-    print("Номер записи:", number)
-    print("Требуется сотрудник:", escalation)
+        print("Ошибка обработки обращения")
 
-    # Если требуется участие сотрудника
-    if escalation == 1:
-        send_to_employee(chat_id, category)
+        try:
+            bot.send_message(
+                chat_id,
+                "Произошла техническая ошибка. "
+                "Попробуй задать вопрос позже."
+            )
 
-    # Если это обычный вопрос и ответ найден
-    elif category == 1 and number in knowledge_base:
+        except Exception:
+            print("Не удалось отправить сообщение об ошибке")
 
-        answer = knowledge_base[number][1]
-        bot.send_message(chat_id, answer)
+    # Завершение обработки обращения
+    finally:
 
-        # Отправка карты
-        if number == 2:
-            send_map(chat_id)
-
-    # Если вопрос непонятен или не относится к теме
-    else:
-        bot.send_message(
-            chat_id,
-            "К сожалению, я не знаю ответа на этот вопрос "
-            "или он не относится к моей теме.\n"
-            "Попробуй задать вопрос об учебе "
-            "или университетской жизни."
+        log_event(
+            case_id,
+            "case_completed",
+            category_name,
+            final_result
         )
-
 
 # Запуск бота
 print("Бот запущен")
