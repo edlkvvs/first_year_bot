@@ -5,10 +5,14 @@ from dotenv import load_dotenv
 from knowledge_base import knowledge_base, find_answer
 from gigachat_api import ask_gigachat
 from event_log import create_case_id, log_event, get_statistics
+from telebot import types
+from threading import Lock
 
 # Загрузка токена Telegram
 load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
+
+EMPLOYEE_CHAT_ID = os.getenv("EMPLOYEE_CHAT_ID")
 
 # Проверка токена
 if not TOKEN:
@@ -16,6 +20,12 @@ if not TOKEN:
 
 # Создание бота
 bot = telebot.TeleBot(TOKEN)
+
+# Обращения, ожидающие согласия пользователя
+pending_requests = {}
+
+# Защита от одновременного изменения словаря
+pending_lock = Lock()
 
 # Названия категорий
 categories = {
@@ -117,37 +127,189 @@ def report(message):
     bot.send_message(message.chat.id, text)
 
 
+# Запрос согласия на передачу обращения
+def send_to_employee(message, category, case_id):
 
-# Сообщение о необходимости обращения к сотруднику
-def send_to_employee(chat_id, category):
+    chat_id = message.chat.id
+    category_name = categories[category]
 
-    if category == 3:
-        text = (
-            "Для рассмотрения жалобы необходимо обратиться "
-            "к сотруднику университета, например в деканат ИБМ."
-        )
+    # Создание кнопок
+    keyboard = types.InlineKeyboardMarkup()
 
-    elif category == 2:
-        text = (
-            "Для решения твоей заявки необходимо обратиться "
-            "к соответствующему сотруднику университета."
-        )
-
-    else:
-        text = (
-            "В моей базе знаний нет достаточной информации "
-            "для решения этого вопроса или требуется "
-            "индивидуальное рассмотрение.\n"
-            "Рекомендую обратиться к сотруднику университета."
-        )
-
-    text += (
-        "\n\nЯ не могу самостоятельно передать "
-        "твое обращение сотруднику."
+    yes_button = types.InlineKeyboardButton(
+        "Согласен на передачу",
+        callback_data="yes:" + case_id
     )
 
-    bot.send_message(chat_id, text)
+    no_button = types.InlineKeyboardButton(
+        "Отказаться",
+        callback_data="no:" + case_id
+    )
 
+    keyboard.add(yes_button)
+    keyboard.add(no_button)
+
+    # Временное сохранение обращения
+    with pending_lock:
+
+        pending_requests[case_id] = {
+            "chat_id": chat_id,
+            "user_id": message.from_user.id,
+            "category": category,
+            "question": message.text
+        }
+
+    try:
+
+        log_event(
+            case_id,
+            "consent_requested",
+            category_name
+        )
+
+        bot.send_message(
+            chat_id,
+            "Для решения твоего обращения требуется "
+            "помощь сотрудника университета.\n\n"
+            "Согласен ли ты передать номер обращения, "
+            "категорию и текст сообщения на тестовый "
+            "аккаунт сотрудника?\n\n"
+            "Имя, username и Telegram ID не передаются.\n"
+            "Не подтверждай отправку, если в тексте "
+            "есть личные данные.",
+            reply_markup=keyboard
+        )
+
+    except Exception:
+
+        # Удаление обращения при ошибке
+        with pending_lock:
+            pending_requests.pop(case_id, None)
+
+        raise
+
+@bot.callback_query_handler(
+    func=lambda call: call.data and (
+        call.data.startswith("yes:")
+        or call.data.startswith("no:")
+    )
+)
+def handle_consent(call):
+    decision, case_id = call.data.split(":", 1)
+
+    with pending_lock:
+        request = pending_requests.get(case_id)
+
+        if request is not None:
+            if (
+                call.from_user.id != request["user_id"]
+                or call.message is None
+                or call.message.chat.id != request["chat_id"]
+            ):
+                request = None
+            else:
+                pending_requests.pop(case_id)
+
+    if request is None:
+        bot.answer_callback_query(
+            call.id,
+            "Обращение уже обработано или недоступно."
+        )
+        return
+
+    chat_id = request["chat_id"]
+    category_name = categories[request["category"]]
+    final_result = "error"
+
+    try:
+        if decision == "no":
+            final_result = "refused"
+
+            log_event(
+                case_id, "consent_refused",
+                category_name, final_result
+            )
+
+            response = (
+                "Передача отменена. "
+                "Ты можешь обратиться к сотруднику самостоятельно."
+            )
+
+        else:
+            log_event(
+                case_id, "consent_received",
+                category_name, "success"
+            )
+
+            employee_text = (
+                f"Новое обращение\n\n"
+                f"Номер: {case_id}\n"
+                f"Категория: {category_name}\n\n"
+                f"Текст обращения:\n{request['question']}"
+            )
+
+            log_event(
+                case_id, "transfer_started",
+                category_name
+            )
+
+            try:
+                bot.send_message(
+                    int(EMPLOYEE_CHAT_ID),
+                    employee_text
+                )
+
+            except Exception:
+                final_result = "error"
+
+                log_event(
+                    case_id, "transfer_failed",
+                    category_name, final_result
+                )
+
+                response = (
+                    "Не удалось передать обращение. "
+                    "Пожалуйста, обратись к сотруднику самостоятельно."
+                )
+
+            else:
+                final_result = "escalated"
+
+                log_event(
+                    case_id, "transfer_completed",
+                    category_name, final_result
+                )
+
+                response = (
+                    "Твоё обращение отправлено "
+                    "на тестовый аккаунт сотрудника."
+                )
+
+        try:
+            bot.send_message(chat_id, response)
+
+        except Exception:
+            log_event(
+                case_id, "notification_error",
+                category_name, "error"
+            )
+
+    finally:
+        log_event(
+            case_id, "case_completed",
+            category_name, final_result
+        )
+
+        try:
+            bot.answer_callback_query(call.id)
+
+            bot.edit_message_reply_markup(
+                chat_id=chat_id,
+                message_id=call.message.message_id,
+                reply_markup=None
+            )
+        except Exception:
+            pass
 
 # Запасной алгоритм при недоступности GigaChat
 def fallback(question):
@@ -244,6 +406,8 @@ def handle_text(message):
     category_name = None
     final_result = "error"
 
+    waiting_for_consent = False
+
     # Получение сообщения
     log_event(case_id, "message_received")
 
@@ -327,17 +491,14 @@ def handle_text(message):
 
         # Если требуется участие сотрудника
         if escalation == 1:
+            log_event(case_id, "escalation_required", category_name)
+            waiting_for_consent = True
 
-            send_to_employee(chat_id, category)
-
-            final_result = "escalated"
-
-            log_event(
-                case_id,
-                "escalation_required",
-                category_name,
-                final_result
-            )
+            try:
+                send_to_employee(message, category, case_id)
+            except Exception:
+                waiting_for_consent = False
+                raise
 
         # Если найден ответ в базе знаний
         elif category == 1 and number in knowledge_base:
@@ -421,14 +582,9 @@ def handle_text(message):
 
     # Завершение обработки обращения
     finally:
-
-        log_event(
-            case_id,
-            "case_completed",
-            category_name,
-            final_result
-        )
-
+        if not waiting_for_consent:
+            log_event(case_id, "case_completed", category_name, final_result)
+ 
 # Запуск бота
 print("Бот запущен")
 bot.infinity_polling()
