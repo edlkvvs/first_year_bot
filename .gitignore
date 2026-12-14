@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 events.jsonl
+events_backup.jsonl

@@ -2,6 +2,7 @@
 import json
 import os
 import uuid
+import hashlib
 from datetime import datetime, timezone
 from threading import Lock
 
@@ -14,34 +15,58 @@ LOG_FILE = os.path.join(
 # Блокировка для безопасной записи
 log_lock = Lock()
 
+# Начальное значение хэша
+INITIAL_HASH = "0" * 64
+
 
 # Создание уникального номера обращения
 def create_case_id():
     return str(uuid.uuid4())
 
+# Вычисление хэша записи
+def calculate_hash(event):
+    text = json.dumps(event, ensure_ascii=False, sort_keys=True)
+    hash_value = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hash_value
+
+# Получение хэша последней записи
+def get_last_hash():
+    last_hash = INITIAL_HASH
+
+    if os.path.exists(LOG_FILE):
+        with open(LOG_FILE, "r", encoding="utf-8") as file:
+            for line in file:
+                if line.strip():
+                    event = json.loads(line)
+                    last_hash = event["hash"]
+
+    return last_hash
 
 # Запись события в журнал
 def log_event(case_id, activity, category=None, result=None):
 
     with log_lock:
 
-        event = {
-            "case_id": case_id,
-            "activity": activity,
-            "timestamp": datetime.now(
-                timezone.utc
-            ).isoformat(timespec="milliseconds"),
-            "category": category,
-            "result": result
-        }
-
         try:
+            event = {
+                "case_id": case_id,
+                "activity": activity,
+                "timestamp": datetime.now(
+                    timezone.utc
+                ).isoformat(timespec="milliseconds"),
+                "category": category,
+                "result": result,
+                "prev_hash": get_last_hash()
+            }
+
+            event["hash"] = calculate_hash(event)
+
             with open(LOG_FILE, "a", encoding="utf-8") as file:
                 file.write(
                     json.dumps(event, ensure_ascii=False) + "\n"
                 )
 
-        except OSError:
+        except (OSError, ValueError, KeyError, TypeError):
             print("Ошибка записи в журнал событий")
 
 
